@@ -66,7 +66,8 @@ MAIN, PLAY, SETTINGS, LANGS, THEMES_MENU = (
 MENUS = {
     MAIN:        ["play", "highscore", "settings", "sleep"],
     PLAY:        ["Levels", "21", "60 seconds", "back"],
-    SETTINGS:    ["test", "calibration", "language", "theme", "update", "back"],
+    SETTINGS:    ["test", "calibration", "language", "theme", "wifi", "update",
+                  "back"],
     LANGS:       ["lang:en", "lang:no", "back"],
     THEMES_MENU: ["theme:classic", "theme:amber", "theme:neon", "back"],
 }
@@ -279,6 +280,7 @@ STRINGS = {
         "update": "Update", "update.title": "UPDATE",
         "update.busy": "...", "update.latest": "LATEST",
         "update.done": "DONE", "update.failed": "FAILED",
+        "wifi": "Wifi", "wifi.title": "WIFI", "wifi.none": "NONE",
         "mode.60": "60 seconds", "mode.21": "21", "mode.levels": "Levels",
         "blurb.60": "60s", "blurb.21": "21", "blurb.levels": "Lvl",
         "theme.classic": "Classic", "theme.amber": "Amber",
@@ -295,6 +297,7 @@ STRINGS = {
         "update": "Oppdater", "update.title": "OPPDATER",
         "update.busy": "...", "update.latest": "NYESTE",
         "update.done": "FERDIG", "update.failed": "FEIL",
+        "wifi": "Wifi", "wifi.title": "WIFI", "wifi.none": "INGEN",
         "mode.60": "60 sekunder", "mode.21": "21", "mode.levels": "Niv\u00e5er",
         "blurb.60": "60s", "blurb.21": "21", "blurb.levels": "Niv",
         "theme.classic": "Klassisk", "theme.amber": "Rav",
@@ -693,7 +696,8 @@ def fit_font(text, fonts=None):
     return fonts[-1]
 
 
-def draw_big(img, label, value, label_fill=None, value_fill=None, bar=None):
+def draw_big(img, label, value, label_fill=None, value_fill=None, bar=None,
+             value_fonts=None):
     """A small centered label over one big centered value.
 
     Every in-game screen is this shape -- the Test screen's HITS, the round
@@ -712,7 +716,7 @@ def draw_big(img, label, value, label_fill=None, value_fill=None, bar=None):
     draw.text(((WIDTH - label_font.getlength(label)) / 2, TEST_LABEL_Y),
               label, font=label_font, fill=label_fill)
 
-    font = fit_font(value)
+    font = fit_font(value, value_fonts)
     # Center the digits in whatever is left under the label, measured rather
     # than hardcoded so changing the font does not push them off the panel.
     # Measured on "0" so the block does not shuffle as the value changes: "1"
@@ -1415,6 +1419,10 @@ def preview(path, scale, selected, screen):
     elif screen == "calibration":
         draw_calibration(img)
         note = "calibration: static rainbow"
+    elif screen == "wifi":
+        ssid = wifi_ssid()
+        draw_wifi(img, ssid)
+        note = f"wifi: {ssid or 'not connected'}"
     elif screen == "test":
         # --selected doubles as the hit count here, to check digit widths.
         draw_test_screen(img, selected)
@@ -1505,6 +1513,82 @@ def update_screen(img, framebuffer, matrix, pygame):
         time.sleep(UPDATE_DONE_SECONDS)
         raise RestartRequested
     until = time.monotonic() + UPDATE_RESULT_SECONDS
+    while time.monotonic() < until:
+        for event in pygame.event.get():
+            if event.type == pygame.JOYBUTTONDOWN:
+                return
+        time.sleep(FRAME_DELAY)
+
+
+# --- wifi (Settings > Wifi) ---
+WIFI_TIMEOUT = 5.0                      # seconds per lookup command
+WIFI_SECONDS = 8.0                      # auto-return, as UPDATE_RESULT_SECONDS
+# A network name can be 32 characters, far past what BIG_FONTS holds, so this
+# screen may step down further than a score ever needs to. Whatever still does
+# not fit at the smallest size is cut short by wifi_text().
+WIFI_FONTS = BIG_FONTS + [
+    ImageFont.truetype(FONT_DIR + "LiberationSansNarrow-Bold.ttf", size)
+    for size in (18, 14, 11)]
+
+
+def _nmcli_active_ssid(out):
+    """The SSID from `nmcli -t -f ACTIVE,SSID device wifi`, or ""."""
+    for line in out.splitlines():
+        if line.startswith("yes:"):
+            # Terse mode escapes ':' and '\' inside values.
+            return line[4:].replace("\\:", ":").replace("\\\\", "\\")
+    return ""
+
+
+def wifi_ssid():
+    """Name of the wifi network the Pi is connected to, or None.
+
+    iwgetid first because it is instant; nmcli as the fallback because current
+    Raspberry Pi OS ships NetworkManager but not always wireless-tools.
+    """
+    env = dict(os.environ, LC_ALL="C")   # nmcli's "yes" is translated otherwise
+    for cmd, parse in (
+            (["iwgetid", "-r"], str.strip),
+            (["nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi"],
+             _nmcli_active_ssid)):
+        try:
+            done = subprocess.run(cmd, env=env, capture_output=True, text=True,
+                                  timeout=WIFI_TIMEOUT)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"wifi: {cmd[0]}: {exc}")
+            continue
+        ssid = parse(done.stdout)
+        if ssid:
+            return ssid
+    return None
+
+
+def wifi_text(ssid):
+    """`ssid` as it goes on the panel: cut with ".." if no font holds it."""
+    small = WIFI_FONTS[-1]
+    if small.getlength(ssid) <= WIDTH - FIT_MARGIN:
+        return ssid
+    while ssid and small.getlength(ssid + "..") > WIDTH - FIT_MARGIN:
+        ssid = ssid[:-1]
+    return ssid + ".."
+
+
+def draw_wifi(img, ssid):
+    if ssid:
+        draw_big(img, T("wifi.title"), wifi_text(ssid), value_fonts=WIFI_FONTS)
+    else:
+        draw_big(img, T("wifi.title"), T("wifi.none"),
+                 value_fill=THEME["bar_low"])
+
+
+def wifi_screen(img, framebuffer, matrix, pygame):
+    """Show which wifi network the Pi is on, until a button or WIFI_SECONDS."""
+    ssid = wifi_ssid()
+    print(f"wifi: {ssid or 'not connected'}")
+    draw_wifi(img, ssid)
+    show(img, framebuffer, matrix)
+    pygame.event.clear()                 # presses made during the lookup
+    until = time.monotonic() + WIFI_SECONDS
     while time.monotonic() < until:
         for event in pygame.event.get():
             if event.type == pygame.JOYBUTTONDOWN:
@@ -1625,6 +1709,10 @@ def run():
                         calibration_screen(img, framebuffer, matrix, pygame)
                         pygame.event.clear()
                         held, next_repeat = 0, 0.0
+                    elif item == "wifi":
+                        wifi_screen(img, framebuffer, matrix, pygame)
+                        pygame.event.clear()
+                        held, next_repeat = 0, 0.0
                     elif item == "update":
                         update_screen(img, framebuffer, matrix, pygame)
                         pygame.event.clear()
@@ -1677,7 +1765,7 @@ def main():
                     help="which item to highlight in the preview")
     ap.add_argument("--screen",
                     choices=(MAIN, PLAY, SETTINGS, LANGS, THEMES_MENU,
-                             "highscore", "test", "calibration"),
+                             "highscore", "test", "calibration", "wifi"),
                     default=MAIN,
                     help="which screen to preview (default main)")
     ap.add_argument("--lang", choices=sorted(STRINGS),
