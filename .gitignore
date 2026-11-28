@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.lgd-nfy*
+# runtime state written by menu.py on the device
+highscores.json
+settings.json

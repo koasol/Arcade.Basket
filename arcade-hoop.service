@@ -1,0 +1,51 @@
+# Autostart for the arcade hoop (PLAN.md milestone 6).
+#
+# Installed copy lives at /etc/systemd/system/arcade-hoop.service; this is the
+# source of truth. After editing:
+#     sudo cp arcade-hoop.service /etc/systemd/system/
+#     sudo systemctl daemon-reload && sudo systemctl restart arcade-hoop
+#
+[Unit]
+Description=Arcade hoop menu on the 128x64 LED matrix
+Documentation=file:///home/admin/arcade-hoop/PLAN.md
+After=multi-user.target
+
+# menu.py exits immediately when the USB encoder has not enumerated yet, which
+# at boot it usually has not. The encoder carries no "systemd" udev tag, so
+# dev-input-js0.device never activates and there is nothing to order against --
+# retrying is the mechanism instead of a dependency. Without the zero interval
+# systemd gives up after 5 tries, i.e. ~10s, which is not always long enough.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=admin
+Group=admin
+# Three devices, three groups, and no root needed for any of them:
+#   /dev/pio0        root:gpio    0660  the panel
+#   /dev/input/*     root:input   0660  the encoder
+#   /dev/gpiochip0   root:plugdev 0660  GPIO0, the sensor (PLAN.md §2)
+# Listed explicitly rather than relying on admin's /etc/group entries, so
+# revoking one there is a visible change here.
+#
+# gpiochip0 also carries a udev ACL granting the seat user (user:admin:rw-),
+# which is what makes it work today and is *not* something to rely on: it is
+# granted to admin by name, so it would silently vanish if this unit were ever
+# moved to another User=. plugdev is the durable half of that.
+SupplementaryGroups=gpio input plugdev
+
+WorkingDirectory=/home/admin/arcade-hoop
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/admin/venvs/blinka_venv/bin/python /home/admin/arcade-hoop/menu.py
+
+# Covers the boot race above, and also an encoder unplugged mid-game.
+Restart=always
+RestartSec=2
+
+# Deliberately off: the panel lock is /tmp/arcade-hoop-matrix.lock, and it has
+# to be the same file this service and a by-hand run over SSH both open, or two
+# processes drive the matrix at once and it just goes dim (see acquire_panel).
+PrivateTmp=false
+
+[Install]
+WantedBy=multi-user.target
