@@ -21,6 +21,8 @@ import json
 import os
 import queue
 import signal
+import subprocess
+import sys
 import time
 
 import numpy as np
@@ -64,7 +66,7 @@ MAIN, PLAY, SETTINGS, LANGS, THEMES_MENU = (
 MENUS = {
     MAIN:        ["play", "highscore", "settings", "sleep"],
     PLAY:        ["Levels", "21", "60 seconds", "back"],
-    SETTINGS:    ["test", "calibration", "language", "theme", "back"],
+    SETTINGS:    ["test", "calibration", "language", "theme", "update", "back"],
     LANGS:       ["lang:en", "lang:no", "back"],
     THEMES_MENU: ["theme:classic", "theme:amber", "theme:neon", "back"],
 }
@@ -274,6 +276,9 @@ STRINGS = {
         "play": "Play", "highscore": "Highscore", "settings": "Settings",
         "sleep": "Sleep", "test": "Test", "calibration": "Calibration",
         "language": "Language", "theme": "Theme", "back": "Back",
+        "update": "Update", "update.title": "UPDATE",
+        "update.busy": "...", "update.latest": "LATEST",
+        "update.done": "DONE", "update.failed": "FAILED",
         "mode.60": "60 seconds", "mode.21": "21", "mode.levels": "Levels",
         "blurb.60": "60s", "blurb.21": "21", "blurb.levels": "Lvl",
         "theme.classic": "Classic", "theme.amber": "Amber",
@@ -287,6 +292,9 @@ STRINGS = {
         "play": "Spill", "highscore": "Rekord", "settings": "Innstillinger",
         "sleep": "Dvale", "test": "Test", "calibration": "Kalibrering",
         "language": "Spr\u00e5k", "theme": "Tema", "back": "Tilbake",
+        "update": "Oppdater", "update.title": "OPPDATER",
+        "update.busy": "...", "update.latest": "NYESTE",
+        "update.done": "FERDIG", "update.failed": "FEIL",
         "mode.60": "60 sekunder", "mode.21": "21", "mode.levels": "Niv\u00e5er",
         "blurb.60": "60s", "blurb.21": "21", "blurb.levels": "Niv",
         "theme.classic": "Klassisk", "theme.amber": "Rav",
@@ -1422,6 +1430,88 @@ def preview(path, scale, selected, screen):
     print(f"wrote {path} ({note})")
 
 
+
+# --- self-update (Settings > Update) ---
+REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+UPDATE_BRANCH = "main"
+UPDATE_TIMEOUT = 60.0                   # seconds; a dead network must not hang the cabinet
+UPDATE_RESULT_SECONDS = 8.0             # auto-return, same reasoning as GAME_OVER_SECONDS
+UPDATE_DONE_SECONDS = 2.0               # "DONE" held before the restart
+
+
+class RestartRequested(Exception):
+    """Raised out of run() after a successful update so main() can re-exec.
+
+    Raised rather than exec'd in place so run()'s finally blanks the panel and
+    releases the panel lock first -- the new process takes that lock at once.
+    """
+
+
+def _git(*args):
+    """Run git in the repo. Never prompts: no terminal is attached under systemd."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    return subprocess.run(["git", "-C", REPO_DIR, *args], env=env,
+                          capture_output=True, text=True,
+                          timeout=UPDATE_TIMEOUT)
+
+
+def pull_latest():
+    """Fast-forward the checkout to origin/main. Returns "latest", "done" or "failed".
+
+    --ff-only so local edits on the Pi are never merged or overwritten: a
+    diverged checkout reports FAILED and is left for someone at a keyboard.
+    The new menu.py is compiled before it is kept; if it does not even parse,
+    the pull is rolled back, because a restart into a SyntaxError would loop
+    under Restart=always with no menu left to update from.
+    """
+    try:
+        before = _git("rev-parse", "HEAD").stdout.strip()
+        pull = _git("pull", "--ff-only", "origin", UPDATE_BRANCH)
+        print(f"update: git pull exit {pull.returncode}\n"
+              f"{pull.stdout.strip()}\n{pull.stderr.strip()}".rstrip())
+        if pull.returncode != 0:
+            return "failed"
+        after = _git("rev-parse", "HEAD").stdout.strip()
+        if after == before:
+            return "latest"
+        check = subprocess.run(
+            [sys.executable, "-m", "py_compile",
+             os.path.join(REPO_DIR, "menu.py")],
+            capture_output=True, text=True, timeout=UPDATE_TIMEOUT)
+        if check.returncode != 0:
+            print(f"update: new menu.py does not compile, rolling back to "
+                  f"{before[:7]}\n{check.stderr.strip()}")
+            _git("reset", "--hard", before)
+            return "failed"
+        print(f"update: {before[:7]} -> {after[:7]}")
+        return "done"
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"update: {exc}")
+        return "failed"
+
+
+def update_screen(img, framebuffer, matrix, pygame):
+    """Pull the latest code and report it. Raises RestartRequested if it changed."""
+    print("update: pulling origin/" + UPDATE_BRANCH)
+    draw_big(img, T("update.title"), T("update.busy"))
+    show(img, framebuffer, matrix)
+    result = pull_latest()
+    draw_big(img, T("update.title"), T("update." + result),
+             value_fill=THEME["bar_low"] if result == "failed" else None)
+    show(img, framebuffer, matrix)
+    # Presses made while git was running belong to nobody.
+    pygame.event.clear()
+    if result == "done":
+        time.sleep(UPDATE_DONE_SECONDS)
+        raise RestartRequested
+    until = time.monotonic() + UPDATE_RESULT_SECONDS
+    while time.monotonic() < until:
+        for event in pygame.event.get():
+            if event.type == pygame.JOYBUTTONDOWN:
+                return
+        time.sleep(FRAME_DELAY)
+
+
 def _terminate(signum, frame):
     """Unwind SIGTERM through the same path as Ctrl-C.
 
@@ -1535,6 +1625,10 @@ def run():
                         calibration_screen(img, framebuffer, matrix, pygame)
                         pygame.event.clear()
                         held, next_repeat = 0, 0.0
+                    elif item == "update":
+                        update_screen(img, framebuffer, matrix, pygame)
+                        pygame.event.clear()
+                        held, next_repeat = 0, 0.0
                     elif item == "sleep":
                         sleep_screen(img, framebuffer, matrix, pygame)
                         pygame.event.clear()
@@ -1570,6 +1664,7 @@ def run():
         framebuffer[:] = 0
         matrix.show()
         panel_lock.close()
+        pygame.quit()                    # let go of the encoder before any re-exec
 
 
 def main():
@@ -1605,6 +1700,12 @@ def main():
             run()
         except KeyboardInterrupt:
             print()
+        except RestartRequested:
+            # Same interpreter, same arguments: works under systemd and for a
+            # by-hand run over SSH alike.
+            print("update: restarting")
+            sys.stdout.flush()
+            os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
 if __name__ == "__main__":
