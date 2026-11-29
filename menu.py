@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Joystick-driven menu on the 128x64 LED matrix.
+"""Three-button menu on the 128x64 LED matrix.
 
-Stick up/down moves the pointer, K1 (pygame button 0) selects.
+K3 moves the pointer up, K2 moves it down, K1 selects (pygame buttons 2, 1
+and 0 -- the silkscreen is one ahead of pygame).
 
     ~/venvs/blinka_venv/bin/python menu.py
 
@@ -223,10 +224,13 @@ SENSOR_PIN = 0
 # it to "fix" a line stuck in the wrong state, because an unpowered E18 sinks
 # its output too. The indicator LED is the only honest signal about power.
 SENSOR_BEAM_BREAK = True
-# K2 on the encoder stays live as a manual basket. Shorting its two pins is
+# K4 on the encoder is a manual basket. Shorting its two pins is
 # indistinguishable from a real hit by the time it reaches the counter below,
 # which is what keeps milestones 3 and 4 testable with no beam mounted.
-SENSOR_BUTTON = 1
+# This was K2 until 2026-11-29, when K2 became the menu's Down button: a
+# button the player can reach must not score. Leave K4 unwired on the cabinet
+# front, or anyone can press their way to a highscore.
+SENSOR_BUTTON = 3
 # PLAN.md §4: the ball, then the net, then a bounce back up can each break the
 # beam, so one shot can arrive as several events. Ignore repeats inside this
 # window. This is the number most likely to need tuning on real throws -- the
@@ -514,12 +518,14 @@ def clock(seconds):
 
 
 # --- input (PLAN.md §2) ---
-# Axis 1 is up/down. Axes 2-4 are unconnected and emit ~125 noise events/sec,
-# so they are never read. Reading only axis 1 also sidesteps the diagonal
-# two-step: a diagonal push moves axis 0 as well, and axis 0 is ignored here.
-AXIS_VERTICAL = 1
-DEADZONE = 0.5                          # values are hard 0/+-1; 0.5 is safe
+# Three push buttons on the USB encoder. The stick that used to move the
+# pointer was replaced by K2/K3 on 2026-11-29. No axis is read at all now:
+# axes 2-4 are unconnected and emit ~125 noise events/sec, and every loop
+# below filters on button events, which drains and drops them.
 BUTTON_SELECT = 0                       # silkscreened K1
+BUTTON_DOWN = 1                         # silkscreened K2
+BUTTON_UP = 2                           # silkscreened K3
+MOVE = {BUTTON_UP: -1, BUTTON_DOWN: 1}  # button -> pointer step
 REPEAT_DELAY = 0.4                      # hold-to-scroll: first repeat
 REPEAT_RATE = 0.15                      # hold-to-scroll: subsequent repeats
 FRAME_DELAY = 0.03                      # ~33 fps, matches player_display.py
@@ -755,13 +761,13 @@ def gpio_sensor():
     carries it back to the frame loop. Timestamp in the callback, not on the
     far side of the queue, or a slow frame smears the lockout timing.
 
-    Yields None if the pin cannot be claimed. That is not fatal -- K2 is still
+    Yields None if the pin cannot be claimed. That is not fatal -- K4 is still
     a manual basket -- so the screen has to stay usable without it.
     """
     try:
         from gpiozero import Button
     except Exception as exc:                        # noqa: BLE001
-        print(f"sensor: gpiozero unavailable ({exc}); K2 only")
+        print(f"sensor: gpiozero unavailable ({exc}); K4 only")
         yield None
         return
 
@@ -776,7 +782,7 @@ def gpio_sensor():
         # tuned from timings that a hardware debounce would have discarded.
         sensor = Button(SENSOR_PIN, pull_up=True, bounce_time=None)
     except Exception as exc:                        # noqa: BLE001
-        print(f"sensor: GPIO{SENSOR_PIN} unavailable ({exc}); K2 only")
+        print(f"sensor: GPIO{SENSOR_PIN} unavailable ({exc}); K4 only")
         yield None
         return
 
@@ -883,7 +889,7 @@ def drain_baskets(beam):
 def poll_buttons(pygame):
     """Drain pygame once. Returns (abort, manual_baskets).
 
-    Buttons only, so PLAN.md §2's noise axes are drained and dropped here. K2
+    Buttons only, so PLAN.md §2's noise axes are drained and dropped here. K4
     is a manual basket and is deliberately indistinguishable from a real one by
     the time it reaches the counter -- which is what keeps the game playable
     and tunable with no beam, or with the beam misbehaving.
@@ -941,7 +947,7 @@ def test_screen(img, framebuffer, matrix, pygame):
     and both are printed on exit: if they diverge, the lockout is doing real
     work and the gap is the evidence for tuning it.
 
-    Two sources feed one counter here: the sensor on GPIO0, and K2 on the
+    Two sources feed one counter here: the sensor on GPIO0, and K4 on the
     encoder as a manual stand-in. They are deliberately indistinguishable past
     the lockout -- that merge is the thing PLAN.md §5 wants in input.py.
     """
@@ -966,7 +972,7 @@ def test_screen(img, framebuffer, matrix, pygame):
 
     print(f"test: GPIO{SENSOR_PIN}, "
           f"{'beam-break' if SENSOR_BEAM_BREAK else 'diffuse'} -- "
-          "K2 is a manual basket, K1 exits")
+          "K4 is a manual basket, K1 exits")
 
     with gpio_sensor() as beam:
         while True:
@@ -1006,7 +1012,7 @@ def beam_warning_screen(img, framebuffer, matrix, pygame):
 
     The log already said it, and the log is not where anyone is looking while
     standing at a hoop with a ball. Three games were played to a score of zero
-    before anybody read a journal. Held briefly rather than blocking: K2 still
+    before anybody read a journal. Held briefly rather than blocking: K4 still
     works, so a round with no beam is playable, just manual.
     """
     until = time.monotonic() + BEAM_WARNING_SECONDS
@@ -1057,7 +1063,7 @@ def play_round(mode, beam, img, framebuffer, matrix, pygame):
 
     One loop with three end conditions rather than three loops, because
     everything before the end condition -- draining the sensor, applying the
-    lockout, counting K2, drawing -- is identical and worth having in one
+    lockout, counting K4, drawing -- is identical and worth having in one
     place. `score` is what goes in the highscore table and its meaning is
     per-mode: baskets for MODE_60, seconds for MODE_21, completed levels for
     MODE_LEVELS. None means the round did not produce a score at all.
@@ -1222,12 +1228,12 @@ def play_screen(mode, img, framebuffer, matrix, pygame):
     print(f"play: {mode} starting")
     with gpio_sensor() as beam:
         if beam is None or not beam.idle_ok:
-            # Not fatal, so not a refusal to start -- K2 still scores and the
+            # Not fatal, so not a refusal to start -- K4 still scores and the
             # round is still playable. But it must not start silently, which
             # is what left three games at zero with no clue why.
             print("play: sensor will not score -- "
                   + ("pin unavailable" if beam is None else "beam not landing")
-                  + "; K2 is the only way to score")
+                  + "; K4 is the only way to score")
             if not beam_warning_screen(img, framebuffer, matrix, pygame):
                 print(f"play: {mode} aborted at the beam warning")
                 return
@@ -1633,33 +1639,33 @@ def run():
     current = MAIN
     cursor = {name: 0 for name in MENUS}     # remembered per menu
     top = 0
-    held = 0                                 # -1 up, 0 centered, +1 down
+    held = 0                                 # -1 up, 0 released, +1 down
     next_repeat = 0.0
     start = time.monotonic()
     signal.signal(signal.SIGTERM, _terminate)
-    print("stick up/down to move, K1 to select, Ctrl-C to exit")
+    print("K3 up, K2 down, K1 to select, Ctrl-C to exit")
 
     try:
         while True:
             now = time.monotonic()
             items = MENUS[current]
 
-            # Drain the queue every frame. Only axis 1 and the buttons are read;
-            # the noise axes are dropped here.
+            # Drain the queue every frame. Only the buttons are read; the
+            # noise axes are dropped here.
             for event in pygame.event.get():
-                if event.type == pygame.JOYAXISMOTION and event.axis == AXIS_VERTICAL:
-                    if event.value < -DEADZONE:
-                        direction = -1
-                    elif event.value > DEADZONE:
-                        direction = 1
-                    else:
-                        direction = 0
-                    if direction != held:
-                        held = direction
-                        if direction:            # move once on the edge
-                            cursor[current] = (cursor[current] + direction) % len(items)
-                            next_repeat = now + REPEAT_DELAY
+                if event.type == pygame.JOYBUTTONUP:
+                    # Releasing the button that is repeating stops the repeat.
+                    # Releasing the other one (both were down) does not.
+                    if MOVE.get(event.button) == held:
+                        held = 0
                 elif event.type == pygame.JOYBUTTONDOWN:
+                    if event.button in MOVE:
+                        # Move once on the press, then repeat while held. The
+                        # latest press wins if both are down.
+                        held = MOVE[event.button]
+                        cursor[current] = (cursor[current] + held) % len(items)
+                        next_repeat = now + REPEAT_DELAY
+                        continue
                     if event.button != BUTTON_SELECT:
                         print(f"button {event.button} (K{event.button + 1})")
                         continue
@@ -1695,8 +1701,8 @@ def run():
                         set_theme(item[len("theme:"):])
 
                     # Screens. Each drops whatever arrived while it was up, or
-                    # a stick nudge made during it -- or the button that closed
-                    # it -- would move the pointer on return.
+                    # an Up/Down press made during it -- or the button that
+                    # closed it -- would move the pointer on return.
                     elif item == "highscore":
                         highscore_screen(img, draw, framebuffer, matrix, pygame)
                         pygame.event.clear()
@@ -1729,7 +1735,7 @@ def run():
                         print(f"  '{item}' not implemented yet")
                     break                        # `items` is stale after a switch
 
-            # Hold the stick to keep scrolling.
+            # Hold Up or Down to keep scrolling.
             if held and now >= next_repeat:
                 items = MENUS[current]
                 cursor[current] = (cursor[current] + held) % len(items)
