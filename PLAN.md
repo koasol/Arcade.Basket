@@ -524,6 +524,13 @@ then the ball bouncing back up can each break the beam. Keep an explicit lockout
 window of ~300–500 ms in software after a scored basket. Tune on real throws —
 this is the number most likely to need adjusting once physically mounted.
 
+**Changed 2026-11-29: the window is quiet time, not time since the score.** On
+the mounted hoop one shot scored two or three times, because the net was still
+crossing the beam after a fixed 400 ms had run out. Every detection now
+restarts the window, so the next basket needs `SENSOR_LOCKOUT` of silence
+first. `SENSOR_LOCKOUT_MAX` (2 s) bounds it, so a line that never goes quiet
+cannot swallow a whole round.
+
 **The GPIO route adds the opposite risk: too many edges, not too few — and it
 arrived.** There is no firmware debounce on this route, so contact chatter,
 pickup on the cable and crosstalk from the panel all land as detections.
@@ -687,8 +694,8 @@ display and fails under systemd on boot, which is where milestone 5 goes.
    was the middle one and it had read as the third.
 
    `logic_test.py` runs on a mock pin in about a second and is mutation-checked:
-   swapping the GPIO edge, hardcoding the wrong pygame event, or restarting the
-   lockout window from the last detection instead of the last scored hit all
+   swapping the GPIO edge, hardcoding the wrong pygame event, or running the
+   lockout window from the last scored hit instead of the last detection all
    make it fail. Counting total hits was *not* enough to catch the first of
    those — a ball gives two edges either way round, so watching the wrong one
    still yields one hit per shot, just late. The test drains the queue after

@@ -232,10 +232,23 @@ SENSOR_BEAM_BREAK = True
 # front, or anyone can press their way to a highscore.
 SENSOR_BUTTON = 3
 # PLAN.md §4: the ball, then the net, then a bounce back up can each break the
-# beam, so one shot can arrive as several events. Ignore repeats inside this
-# window. This is the number most likely to need tuning on real throws -- the
-# screen prints counted vs raw on exit so the two can be compared.
+# beam, so one shot can arrive as several events. After a scored basket the
+# beam has to stay quiet for this long before the next detection can score.
+#
+# Quiet since the last *detection*, not since the scored hit. It ran from the
+# scored hit until 2026-11-29 and that double- and triple-counted on the
+# mounted hoop: a net still swinging through the beam 0.4s after the ball is
+# outside a fixed window, and scored again. Every detection now pushes the
+# window out, so one shot is one basket however long the net keeps moving.
+#
+# This is the number most likely to need tuning on real throws -- the screen
+# prints counted vs raw on exit so the two can be compared. Raise it if one
+# shot still scores twice; lower it if two quick shots score once.
 SENSOR_LOCKOUT = 0.4
+# The longest one basket may hold the lockout open. Without it a line that
+# never goes quiet (a loose wire, the sensor aimed at the swinging net) would
+# score once and then swallow every shot for the rest of the round.
+SENSOR_LOCKOUT_MAX = 2.0
 # Most detections this many per frame, then give up and say so. A real hand
 # pass is ~20 edges (measured 2026-09-20), so this is 25x a normal burst and
 # nothing legitimate should ever reach it.
@@ -915,22 +928,34 @@ class BasketCounter:
     most worth a regression test. PLAN.md §5 wants this shape in input.py.
     """
 
-    def __init__(self, lockout=None):
+    def __init__(self, lockout=None, lockout_max=None):
         self.lockout = SENSOR_LOCKOUT if lockout is None else lockout
+        # Never shorter than the lockout itself, so winding SENSOR_LOCKOUT up
+        # past the cap cannot quietly shorten the window.
+        self.lockout_max = max(
+            self.lockout,
+            SENSOR_LOCKOUT_MAX if lockout_max is None else lockout_max)
         self.hits = 0                   # scored, i.e. after the lockout
         self.raw = 0                    # every detection, including swallowed
         self.last = None                # monotonic time of the last scored hit
+        self.seen = None                # ... of the last detection, scored or not
 
     def count(self, at):
         """Offer one detection at monotonic time `at`.
 
         Returns True if it scored. A False means the lockout swallowed it --
         the ball, the net and a bounce back up are one basket, not three.
+
+        A swallowed detection restarts the quiet period (see SENSOR_LOCKOUT),
+        up to SENSOR_LOCKOUT_MAX after the basket it belongs to.
         """
         self.raw += 1
-        if self.last is not None and at - self.last < self.lockout:
+        if (self.last is not None
+                and at - self.seen < self.lockout
+                and at - self.last < self.lockout_max):
+            self.seen = at
             return False
-        self.last = at
+        self.last = self.seen = at
         self.hits += 1
         return True
 

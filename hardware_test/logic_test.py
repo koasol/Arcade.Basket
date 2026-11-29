@@ -203,20 +203,34 @@ def main():
           c.count(1000.0 + lock / 2), False)
     check("bounce back up, still inside the window -> swallowed",
           c.count(1000.0 + lock * 0.9), False)
-    check("next real shot, outside the window -> scores",
-          c.count(1000.0 + lock * 1.1), True)
+    check("next real shot, a full lockout after the last bounce -> scores",
+          c.count(1000.0 + lock * 0.9 + lock * 1.1), True)
     check("hits counts baskets", c.hits, 2)
     check("raw counts every detection", c.raw, 4)
 
-    # The window runs from the last SCORED hit, not the last detection --
-    # otherwise a long enough bounce train would hold the lockout open forever
-    # and the shot after it would never score.
+    # The quiet period runs from the last DETECTION, not the last scored hit:
+    # a net that keeps swinging through the beam past one lockout is still the
+    # same basket. This is the double-count seen on the mounted hoop.
     c = menu.BasketCounter()
     c.count(2000.0)
     for i in range(1, 6):
-        c.count(2000.0 + lock * 0.3 * i)
-    check("a bounce train cannot extend the window past one lockout",
-          c.hits, 2)
+        c.count(2000.0 + lock * 0.6 * i)        # runs to 3x the lockout
+    check("a bounce train longer than one lockout is still one basket",
+          c.hits, 1)
+    check("and the shot after it has gone quiet scores",
+          c.count(2000.0 + lock * 3.0 + lock * 1.1), True)
+
+    # ...but not forever: a line that never goes quiet must not swallow the
+    # rest of the round.
+    cap = menu.SENSOR_LOCKOUT_MAX
+    c = menu.BasketCounter()
+    t = 3000.0
+    c.count(t)
+    while t < 3000.0 + cap * 2.5:
+        t += lock * 0.5
+        c.count(t)
+    check("a line that never goes quiet scores once per SENSOR_LOCKOUT_MAX",
+          c.hits, 3)
 
     # --- game (PLAN.md milestone 4) ---
     print("\nHighscore direction — per mode, and the one that bites silently")
